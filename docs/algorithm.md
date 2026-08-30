@@ -33,6 +33,10 @@ Each step is a single point addition. The step of 8 rather than 1 keeps the
 scalar a multiple of 8, which is what ed25519 clamping requires, so every
 candidate along the way is a valid key.
 
+Candidates on one walk are related by a known offset, so a walk is abandoned as
+soon as it yields a hit and the next one starts on fresh randomness. The reason
+is in [security.md](security.md).
+
 ## Only the y coordinate
 
 An ed25519 public key encodes the `y` coordinate little-endian, with bit 255

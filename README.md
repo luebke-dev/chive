@@ -155,15 +155,24 @@ public key Tor derives on its own. Details in
 * [docs/performance.md](docs/performance.md) — where the time goes, and two
   optimisations that looked obvious and were not
 * [docs/verification.md](docs/verification.md) — how correctness is established
+* [docs/security.md](docs/security.md) — what the additive search does and does
+  not expose
 
 ## Security
 
-The starting scalar comes from `/dev/urandom` and is clamped as ed25519
-requires. Every candidate a thread examines is derived additively from it, the
-same approach mkp224o takes. The signing nonce in the second half of the
-expanded key is separate fresh randomness.
+Starting scalars come from `/dev/urandom` and are clamped as ed25519 requires.
+A thread then derives its candidates additively from that scalar, which is where
+the speed comes from — but a chain is retired the moment it produces a hit, and
+the next key starts on fresh randomness. Two keys from one run are therefore no
+more related than two keys from two separate runs.
 
-Generate keys on a machine you trust.
+This matters because keys taken from the same chain differ by a small, known
+multiple of the base point: anyone holding both public keys could prove they
+belong together, and anyone holding one private key could derive the other.
+
+Generate keys on a machine you trust. And note that a vanity prefix is not an
+identity — an attacker can mine a confusable prefix as cheaply as you mined
+yours. [docs/security.md](docs/security.md) works through all of this.
 
 ## License
 

@@ -146,8 +146,43 @@ static void build_filters(const Ctx &ctx, Filter *f) {
     }
 }
 
-// Eight search chains in one thread. Lane L starts at a_base + 8L and advances
-// by 64, so the step point 64*B is identical in every lane and is broadcast.
+// Draw a fresh starting scalar and place the eight lanes on it. Lane L sits at
+// a_base + 8L and every lane then advances by 64 per step, so a single step
+// point 64*B serves all eight and can be broadcast.
+FE8_TARGET
+static void start_chain(uint8_t a_base[32], ge8_mont *cur, ge8_mont *prev,
+                        const ge_cached *cstep) {
+    random_bytes(a_base, 32);
+    clamp_scalar(a_base);
+
+    ge_p3 base;
+    ge_scalarmult_base_vartime(&base, a_base);
+
+    ge_p3 g8; ge_base8(&g8);
+    ge_cached cg8; ge_p3_to_cached(&cg8, &g8);
+    ge_p3 lanes[8];
+    lanes[0] = base;
+    for (int L = 1; L < 8; ++L) {
+        ge_p1p1 t; ge_add(&t, &lanes[L - 1], &cg8); ge_p1p1_to_p3(&lanes[L], &t);
+    }
+
+    // Differential addition also needs the predecessor P - Q for each lane.
+    uint64_t CX[8][5], CZ[8][5], PX[8][5], PZ[8][5];
+    for (int L = 0; L < 8; ++L) {
+        fe mx, mz;
+        ge_to_mont(mx, mz, &lanes[L]);
+        memcpy(CX[L], mx, 40); memcpy(CZ[L], mz, 40);
+        ge_p3 pv; ge_p1p1 t;
+        ge_sub(&t, &lanes[L], cstep); ge_p1p1_to_p3(&pv, &t);
+        ge_to_mont(mx, mz, &pv);
+        memcpy(PX[L], mx, 40); memcpy(PZ[L], mz, 40);
+    }
+    ge8_mont_from_lanes(cur, CX, CZ);
+    ge8_mont_from_lanes(prev, PX, PZ);
+}
+
+// Eight search chains in one thread, restarted on fresh randomness after every
+// hit so that no two published keys share a chain.
 FE8_TARGET
 static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
                         std::chrono::steady_clock::time_point end, bool limited) {
@@ -162,23 +197,8 @@ static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
     fe8 *Cs = (fe8 *)raw;
     fe8 *As = Cs + CPU_BATCH8;
 
-    uint8_t a_base[32];
-    random_bytes(a_base, 32);
-    clamp_scalar(a_base);
-
-    ge_p3 base;
-    ge_scalarmult_base_vartime(&base, a_base);
-
-    // Lane L sits at base + L*(8B).
-    ge_p3 g8; ge_base8(&g8);
-    ge_cached cg8; ge_p3_to_cached(&cg8, &g8);
-    ge_p3 lanes[8];
-    lanes[0] = base;
-    for (int L = 1; L < 8; ++L) {
-        ge_p1p1 t; ge_add(&t, &lanes[L - 1], &cg8); ge_p1p1_to_p3(&lanes[L], &t);
-    }
-
-    // Step 64*B, normalised to affine and converted to Montgomery form.
+    // Step 64*B, normalised to affine and converted to Montgomery form. It does
+    // not depend on the starting scalar, so it outlives a reseed.
     uint8_t k64[32] = {0}; k64[0] = 64;
     ge_p3 step; ge_scalarmult_base_vartime(&step, k64);
     ge_cached cstep; ge_p3_to_cached(&cstep, &step);
@@ -190,20 +210,9 @@ static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
     fe_add(qa, qx, qz); fe_sub(qb, qx, qz);
     fe8 QA, QB; fe8_broadcast(&QA, qa); fe8_broadcast(&QB, qb);
 
-    // Differential addition also needs the predecessor P - Q for each lane.
-    uint64_t CX[8][5], CZ[8][5], PX[8][5], PZ[8][5];
-    for (int L = 0; L < 8; ++L) {
-        fe mx, mz;
-        ge_to_mont(mx, mz, &lanes[L]);
-        memcpy(CX[L], mx, 40); memcpy(CZ[L], mz, 40);
-        ge_p3 pv; ge_p1p1 t;
-        ge_sub(&t, &lanes[L], &cstep); ge_p1p1_to_p3(&pv, &t);
-        ge_to_mont(mx, mz, &pv);
-        memcpy(PX[L], mx, 40); memcpy(PZ[L], mz, 40);
-    }
+    uint8_t a_base[32];
     ge8_mont cur, prev;
-    ge8_mont_from_lanes(&cur, CX, CZ);
-    ge8_mont_from_lanes(&prev, PX, PZ);
+    start_chain(a_base, &cur, &prev, &cstep);
 
     Filter f[MAXPFX];
     build_filters(ctx, f);
@@ -217,6 +226,7 @@ static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
     while (!local_stop.load(std::memory_order_relaxed) && !g_stop.load(std::memory_order_relaxed)) {
         if (expired(end, limited)) break;
 
+        bool reseed = false;
         fe8 acc; fe8_one(&acc);
         for (int i = 0; i < CPU_BATCH8; ++i) {
             fe8 A, B;
@@ -244,7 +254,7 @@ static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
             for (int p = 0; p < ctx.npfx; ++p) {
                 const __mmask8 hit = _mm512_cmpeq_epi64_mask(
                     _mm512_and_si512(low, vmask[p]), vtarget[p]);
-                if (__builtin_expect(hit != 0, 0)) {
+                if (__builtin_expect(hit != 0 && !reseed, 0)) {
                     uint64_t Yl[8][5];
                     fe8_store(Yl, &y);
                     for (int L = 0; L < 8; ++L) {
@@ -259,12 +269,23 @@ static void thread_avx8(const Ctx &ctx, std::atomic<bool> &local_stop,
                         const unsigned __int128 n = (unsigned __int128)L
                                                   + (unsigned __int128)8 * (j + i);
                         submit_hit(ctx, a_base, (unsigned __int128)8 * n, p);
+                        reseed = true;
+                        break;
                     }
                 }
             }
         }
         j += CPU_BATCH8;
         g_count.fetch_add((unsigned long long)CPU_BATCH8 * 8, std::memory_order_relaxed);
+
+        // Two keys from one chain differ by a small known multiple of the base
+        // point, which is enough to link them or to derive one from the other.
+        // A chain therefore yields at most one key: further candidates in this
+        // batch were skipped above, and the chain restarts on fresh randomness.
+        if (reseed && !g_stop.load(std::memory_order_relaxed)) {
+            start_chain(a_base, &cur, &prev, &cstep);
+            j = 0;
+        }
     }
     free(raw);
 }

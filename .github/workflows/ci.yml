@@ -52,12 +52,13 @@ jobs:
         run: |
           make
           # Any function holding zmm registers or IFMA must be one that is only
-          # reached after the runtime check.
+          # reached after the runtime check. start_chain is called from
+          # thread_avx8 alone.
           objdump -d --no-show-raw-insn -C chive \
             | awk '/^[0-9a-f]+ <.*>:/ { fn=$2 }
                    /%zmm|vpmadd52/ { if (!(fn in seen)) { seen[fn]=1; print fn } }' \
             | tee /tmp/avx-fns
-          if grep -vqE 'fe8_mul|fe8_sq|thread_avx8' /tmp/avx-fns; then
+          if grep -vqE 'fe8_mul|fe8_sq|start_chain|thread_avx8' /tmp/avx-fns; then
             echo "AVX-512 found outside the guarded functions" >&2
             exit 1
           fi
