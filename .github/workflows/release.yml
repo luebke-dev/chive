@@ -1,0 +1,47 @@
+name: release
+
+on:
+  push:
+    tags: ['[0-9]*.[0-9]*.[0-9]*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag and VERSION must agree
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          file="$(cat VERSION)"
+          if [ "$tag" != "$file" ]; then
+            echo "tag $tag does not match VERSION file $file" >&2
+            exit 1
+          fi
+
+      - name: Build and test
+        run: |
+          make
+          make check
+
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME}"
+          d="chive-$v-linux-x86_64"
+          mkdir "$d"
+          cp chive README.md LICENSE "$d"/ 2>/dev/null || cp chive README.md "$d"/
+          cp -r docs "$d"/
+          tar czf "$d.tar.gz" "$d"
+          sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            chive-*.tar.gz
+            chive-*.tar.gz.sha256
+          body: |
+            Built from ${{ github.sha }} on the x86-64-v2 baseline: the binary
+            starts on any x86-64 CPU and uses AVX-512 IFMA where the runtime
+            check finds it. Without IFMA it explains what is missing and exits.
