@@ -69,6 +69,18 @@ It confirms that the stored scalar is correctly clamped, that `a·B` matches
 directory name matches, that the signing nonce is not zero, and that both key
 files carry the headers and lengths Tor expects.
 
+## What CI does and does not cover
+
+The GitHub runners have no AVX-512 — the current ones are EPYC 7763, Zen 3 —
+so on CI the vector tests report that they skipped and the end-to-end step
+exercises the refusal path instead. That is worth having: it confirms on real
+foreign hardware that the binary starts and explains itself rather than dying
+on an illegal instruction, and a separate job asserts that AVX-512 appears only
+inside the three functions reached after the runtime check.
+
+But it means **the eight-way path itself is only covered by running `make check`
+on a machine that has IFMA.** Closing that would take a self-hosted runner.
+
 ## Against a real Tor daemon
 
 Everything above re-derives the address with our own code or with Python. The

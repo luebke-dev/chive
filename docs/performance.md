@@ -134,9 +134,11 @@ alignment is prettier and the arithmetic is worse.
   rest is carry propagation, the shift that realigns the high halves, and the
   reduction by 19. The IFMA floor is about 25 cycles and the measured figure is
   32, so that glue is not fully hidden behind the multiplies.
-* **The Tor check is not part of CI.** `tools/verify_with_tor.sh` needs a
-  container runtime and network access, so it is run by hand. Wiring it into a
-  workflow would take a container-in-container setup.
+* **CI cannot exercise the vector path.** GitHub's runners have no AVX-512, so
+  `make check` on a machine with IFMA is the only thing that covers it. See
+  [verification.md](verification.md).
+* **The Tor check is not part of CI** either. `tools/verify_with_tor.sh` needs a
+  container runtime and network access, so it is run by hand.
 * **A benchmark on a truly idle machine.** The comparison in the README was
   taken at a load average of 1.6 on 32 threads, so roughly four percent of the
   machine was busy elsewhere. Good enough for the ratios, and the absolute
